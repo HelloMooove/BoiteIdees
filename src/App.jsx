@@ -70,7 +70,15 @@ export default function App() {
       </main>
       <LoginModal
         open={loginOpen}
-        onClose={() => { setLoginOpen(false); setLoginIntent(null) }}
+        onClose={() => {
+          // Si on a ouvert la modale parce qu'on était sur une route protégée,
+          // fermer la modale = renoncer à se connecter → on rentre à la home.
+          if (loginIntent && location.pathname === loginIntent.redirectTo) {
+            navigate('/')
+          }
+          setLoginOpen(false)
+          setLoginIntent(null)
+        }}
         onLogin={handleLogin}
       />
       {/* Petite route Mario Kart — uniquement sur la home */}
