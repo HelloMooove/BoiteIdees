@@ -18,7 +18,7 @@ export default function IdeaTooltip({ idea }) {
         <div className="flex gap-2">
           <Bot className="w-4 h-4 mt-0.5 shrink-0 opacity-80" />
           <div className="flex-1">
-            <div className="font-bold text-xs uppercase tracking-wider opacity-70 mb-0.5">L'IA ferait</div>
+            <div className="font-bold text-xs uppercase tracking-wider opacity-70 mb-0.5">Solution envisagée</div>
             <p className="leading-snug">{idea.solution}</p>
           </div>
         </div>

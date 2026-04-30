@@ -63,16 +63,48 @@ export function computeRankedIdeas(ideas, votes, { now = new Date() } = {}) {
   return enriched;
 }
 
-// Prochain jeudi 18h (à partir de `now`). Sert de date de publication par défaut.
-export function getNextThursdayEvening(now = new Date()) {
+// Prochaine occurrence du jour `targetDay` (0=dimanche, 6=samedi) à `hour:00`.
+// Si on est déjà ce jour-là après l'heure cible, on vise la semaine suivante.
+export function getNextReleaseDate(targetDay = 4, hour = 18, now = new Date()) {
   const d = new Date(now);
-  const day = d.getDay(); // 4 = jeudi
-  let delta = (4 - day + 7) % 7;
-  // Si on est jeudi mais après 18h, on vise le jeudi suivant
-  if (delta === 0 && d.getHours() >= 18) delta = 7;
+  const day = d.getDay();
+  let delta = (targetDay - day + 7) % 7;
+  if (delta === 0 && (d.getHours() > hour || (d.getHours() === hour && d.getMinutes() > 0))) {
+    delta = 7;
+  }
   d.setDate(d.getDate() + delta);
-  d.setHours(18, 0, 0, 0);
+  d.setHours(hour, 0, 0, 0);
   return d;
+}
+
+// Backward-compat : alias vers la version paramétrable, défaut jeudi 18h.
+export function getNextThursdayEvening(now = new Date()) {
+  return getNextReleaseDate(4, 18, now);
+}
+
+export const DAY_NAMES = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+
+// Les votes sont OUVERTS sauf entre vote_cutoff_hour et release_hour le jour de release.
+// Hors release_day → toujours ouverts.
+// Exemple : release_day=4 (jeudi), cutoff=9, release=18 → fermé jeudi 9h–18h.
+export function isVotingOpen(now, settings) {
+  if (!settings) return true;
+  const { release_day, release_hour, vote_cutoff_hour } = settings;
+  if (now.getDay() !== release_day) return true;
+  const h = now.getHours() + now.getMinutes() / 60;
+  if (h < vote_cutoff_hour) return true;
+  if (h >= release_hour) return true;
+  return false;
+}
+
+// Prochain horaire de fin de votes
+export function getNextVoteCutoff(settings, now = new Date()) {
+  return getNextReleaseDate(settings.release_day, settings.vote_cutoff_hour, now);
+}
+
+// Prochain horaire de réouverture (= prochaine release)
+export function getNextReleaseFromSettings(settings, now = new Date()) {
+  return getNextReleaseDate(settings.release_day, settings.release_hour, now);
 }
 
 export function formatReleaseDate(date) {

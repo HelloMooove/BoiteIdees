@@ -17,8 +17,15 @@ const TABLES = {
   USERS: 'Users',
   IDEAS: 'Ideas',
   VOTES: 'Votes',
-  SNAPSHOTS: 'RankSnapshots'
+  SNAPSHOTS: 'RankSnapshots',
+  SETTINGS: 'Settings'
 };
+
+// Valeurs par défaut si la table Settings n'existe pas ou est vide
+// release_day : jour du cycle (4 = jeudi)
+// vote_cutoff_hour : heure à laquelle les votes se ferment (9h)
+// release_hour : heure à laquelle les nouvelles idées sortent + snapshot pris (18h)
+const DEFAULT_SETTINGS = { release_day: 4, vote_cutoff_hour: 9, release_hour: 18 };
 
 export async function airtableFetch(path, options = {}) {
   if (!isAirtableConfigured) return { records: [] };
@@ -35,7 +42,10 @@ export async function airtableFetch(path, options = {}) {
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     console.error('Airtable Error:', errorData);
-    throw new Error(`Erreur Airtable: ${response.status} ${response.statusText}`);
+    const detail = errorData?.error?.message
+      || errorData?.error?.type
+      || `${response.status} ${response.statusText}`;
+    throw new Error(`Erreur Airtable ${response.status}: ${detail}`);
   }
   return response.json();
 }
@@ -131,7 +141,9 @@ export async function fetchIdeasWithAuthors() {
 
 export async function updateIdea(ideaId, fields) {
   const res = await patchWithFallback(TABLES.IDEAS, ideaId, fields, OPTIONAL_IDEA_FIELDS);
-  return res.records[0];
+  const out = res.records[0];
+  if (res._strippedFields) out._strippedFields = res._strippedFields;
+  return out;
 }
 
 // Champs optionnels qu'on retire automatiquement si Airtable renvoie 422
@@ -147,14 +159,16 @@ async function postWithFallback(table, fields, optionalFields) {
   } catch (err) {
     if (!String(err.message).includes('422')) throw err;
     const minimal = { ...fields };
-    let stripped = false;
-    optionalFields.forEach(f => { if (f in minimal) { delete minimal[f]; stripped = true; } });
-    if (!stripped) throw err;
-    console.warn(`[Airtable] 422 sur ${table} — retente sans : ${optionalFields.join(', ')}`);
-    return airtableFetch(table, {
+    const stripped = optionalFields.filter(f => f in minimal);
+    stripped.forEach(f => delete minimal[f]);
+    if (stripped.length === 0) throw err;
+    console.warn(`[Airtable] 422 sur ${table} — retente sans : ${stripped.join(', ')}`);
+    const result = await airtableFetch(table, {
       method: 'POST',
       body: JSON.stringify({ records: [{ fields: minimal }] })
     });
+    result._strippedFields = stripped;
+    return result;
   }
 }
 
@@ -167,14 +181,16 @@ async function patchWithFallback(table, id, fields, optionalFields) {
   } catch (err) {
     if (!String(err.message).includes('422')) throw err;
     const minimal = { ...fields };
-    let stripped = false;
-    optionalFields.forEach(f => { if (f in minimal) { delete minimal[f]; stripped = true; } });
-    if (!stripped) throw err;
-    console.warn(`[Airtable] 422 sur ${table} — retente sans : ${optionalFields.join(', ')}`);
-    return airtableFetch(table, {
+    const stripped = optionalFields.filter(f => f in minimal);
+    stripped.forEach(f => delete minimal[f]);
+    if (stripped.length === 0) throw err;
+    console.warn(`[Airtable] 422 sur ${table} — retente sans : ${stripped.join(', ')}`);
+    const result = await airtableFetch(table, {
       method: 'PATCH',
       body: JSON.stringify({ records: [{ id, fields: minimal }] })
     });
+    result._strippedFields = stripped;
+    return result;
   }
 }
 
@@ -272,25 +288,60 @@ export function computeLastVotedByUser(votes) {
 // Table RankSnapshots : { idea (link), rank, score, snapshot_date }
 // Idéalement écrits par une automation/Edge Function chaque nuit à 8h.
 
+// Retourne les DEUX snapshots les plus récents (le courant et le précédent).
+// On regroupe les records par "batch" basé sur leur createdTime (les records
+// d'un même snapshot sont écrits à quelques ms d'intervalle via un seul POST).
+// Cela permet d'avoir plusieurs snapshots distincts dans la même journée.
+//   - date / ranksByIdea       → snapshot le plus récent
+//   - prevDate / prevRanksByIdea → snapshot d'avant (référence pour la tendance)
 export async function fetchLatestSnapshot() {
   const records = await fetchAllRecords(TABLES.SNAPSHOTS);
   if (records.length === 0) return null;
-  // Récupère la date la plus récente
-  const dates = records.map(r => r.fields.snapshot_date).filter(Boolean).sort();
-  if (dates.length === 0) return null;
-  const latestDate = dates[dates.length - 1];
-  const latestRecords = records.filter(r => r.fields.snapshot_date === latestDate);
-  const ranksByIdea = new Map();
-  latestRecords.forEach(r => {
-    const ideaId = Array.isArray(r.fields.idea) ? r.fields.idea[0] : null;
-    if (ideaId) {
-      ranksByIdea.set(ideaId, {
-        rank: r.fields.rank,
-        score: r.fields.score
-      });
+
+  // Tri par createdTime décroissant (plus récent en premier)
+  const sorted = [...records].sort((a, b) => new Date(b.createdTime) - new Date(a.createdTime));
+
+  // Regroupement en "batches" : records créés à moins de 30s d'intervalle = même snapshot
+  const BATCH_WINDOW_MS = 30_000;
+  const batches = [];
+  let current = null;
+  for (const r of sorted) {
+    const t = new Date(r.createdTime).getTime();
+    if (current && (current.minTime - t) < BATCH_WINDOW_MS) {
+      current.records.push(r);
+      current.minTime = Math.min(current.minTime, t);
+    } else {
+      current = { records: [r], minTime: t, time: t };
+      batches.push(current);
     }
-  });
-  return { date: latestDate, ranksByIdea };
+  }
+  if (batches.length === 0) return null;
+
+  const latestBatch = batches[0];
+  const prevBatch = batches.length >= 2 ? batches[1] : null;
+
+  const buildRanks = (batch) => {
+    const m = new Map();
+    if (!batch) return m;
+    batch.records.forEach(r => {
+      const ideaId = Array.isArray(r.fields.idea) ? r.fields.idea[0] : null;
+      if (ideaId) m.set(ideaId, { rank: r.fields.rank, score: r.fields.score });
+    });
+    return m;
+  };
+
+  const fmt = (t) => {
+    const d = new Date(t);
+    return d.toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  };
+
+  return {
+    date: fmt(latestBatch.time),
+    dateRaw: new Date(latestBatch.time).toISOString().slice(0, 10),
+    ranksByIdea: buildRanks(latestBatch),
+    prevDate: prevBatch ? fmt(prevBatch.time) : null,
+    prevRanksByIdea: buildRanks(prevBatch)
+  };
 }
 
 // Crée un snapshot pour aujourd'hui à partir d'un classement actuel.
@@ -317,4 +368,124 @@ export async function createSnapshot(snapshotEntries) {
       })
     });
   }
+}
+
+// ──────────────────────────── SETTINGS ────────────────────────────
+// Table Settings : un seul record avec les champs release_day (Number 0-6, 0=dimanche)
+// et release_hour (Number 0-23). Si la table n'existe pas ou est vide → defaults.
+
+export async function fetchSettings() {
+  try {
+    const records = await fetchAllRecords(TABLES.SETTINGS);
+    if (records.length === 0) return { ...DEFAULT_SETTINGS, _recordId: null };
+    const r = records[0];
+    return {
+      release_day: r.fields.release_day ?? DEFAULT_SETTINGS.release_day,
+      release_hour: r.fields.release_hour ?? DEFAULT_SETTINGS.release_hour,
+      vote_cutoff_hour: r.fields.vote_cutoff_hour ?? DEFAULT_SETTINGS.vote_cutoff_hour,
+      _recordId: r.id
+    };
+  } catch (err) {
+    console.warn('[Settings] indisponibles, utilisation des defaults', err.message);
+    return { ...DEFAULT_SETTINGS, _recordId: null };
+  }
+}
+
+// Tente l'opération en retirant les champs rejetés un par un.
+// Renvoie { stripped: [noms des champs retirés] } pour qu'on puisse prévenir l'utilisateur.
+async function airtableFetchSmartRetry(table, method, payload, attempt = 0) {
+  if (attempt > 5) throw new Error('Trop de retries Airtable');
+  try {
+    await airtableFetch(table, { method, body: JSON.stringify(payload) });
+    return { stripped: [] };
+  } catch (err) {
+    const msg = String(err.message);
+    if (!msg.includes('422')) throw err;
+    // Cherche un nom de champ dans le message d'erreur Airtable
+    const match = msg.match(/(?:Unknown field name|invalid)[:\s]+"?([\w.-]+)"?/i);
+    if (!match) throw err;
+    const fieldToStrip = match[1];
+    const recs = payload.records || [];
+    let foundIn = false;
+    recs.forEach(r => {
+      if (r.fields && fieldToStrip in r.fields) {
+        delete r.fields[fieldToStrip];
+        foundIn = true;
+      }
+    });
+    if (!foundIn) throw err;
+    console.warn(`[Airtable] Champ rejeté → on retire "${fieldToStrip}" et on retente`);
+    const result = await airtableFetchSmartRetry(table, method, payload, attempt + 1);
+    return { stripped: [fieldToStrip, ...result.stripped] };
+  }
+}
+
+export async function updateSettings({ release_day, release_hour, vote_cutoff_hour }) {
+  const fields = {};
+  if (release_day != null) fields.release_day = Number(release_day);
+  if (release_hour != null) fields.release_hour = Number(release_hour);
+  if (vote_cutoff_hour != null) fields.vote_cutoff_hour = Number(vote_cutoff_hour);
+  const records = await fetchAllRecords(TABLES.SETTINGS);
+  let result;
+  if (records.length > 0) {
+    result = await airtableFetchSmartRetry(TABLES.SETTINGS, 'PATCH', {
+      records: [{ id: records[0].id, fields }]
+    });
+  } else {
+    result = await airtableFetchSmartRetry(TABLES.SETTINGS, 'POST', {
+      records: [{ fields }]
+    });
+  }
+  return result; // { stripped: [...] }
+}
+
+// Auto-snapshot : crée le snapshot du jour si :
+//  - on est le jour du cycle, après l'heure de fin des votes (vote_cutoff_hour)
+//  - aucun snapshot pour aujourd'hui n'existe encore
+// On snapshote à vote_cutoff_hour (et non release_hour) parce que c'est à ce
+// moment que les votes se figent — rien ne bouge entre cutoff et release.
+// Appelé au chargement du leaderboard. Race-safe pour usage interne low-traffic.
+export async function maybeAutoSnapshot(rankedIdeas) {
+  try {
+    const settings = await fetchSettings();
+    const now = new Date();
+    if (now.getDay() !== settings.release_day) return false;
+    if (now.getHours() < settings.vote_cutoff_hour) return false;
+    const today = now.toISOString().slice(0, 10);
+    const existing = await fetchLatestSnapshot();
+    // On compare uniquement la date (pas l'heure) pour ne pas créer 2 snapshots auto le même jour
+    if (existing?.dateRaw === today) return false;
+    if (!rankedIdeas || rankedIdeas.length === 0) return false;
+    const entries = rankedIdeas.map(i => ({ ideaId: i.id, rank: i.rank, score: i.score }));
+    await createSnapshot(entries);
+    return true;
+  } catch (err) {
+    console.warn('Auto-snapshot a échoué', err.message);
+    return false;
+  }
+}
+
+// Publie immédiatement toutes les idées dont release_date > maintenant.
+// Utile en phase de test : passe la date de publication à "il y a 1 minute"
+// (légèrement dans le passé pour être sûr que isIdeaVisible = true).
+export async function publishAllPendingIdeas() {
+  const ideas = await fetchAllRecords(TABLES.IDEAS);
+  const now = new Date();
+  const pending = ideas.filter(r => {
+    const rd = r.fields.release_date;
+    return rd && new Date(rd) > now;
+  });
+  if (pending.length === 0) return { count: 0 };
+  const publishedAt = new Date(now.getTime() - 60_000).toISOString();
+  // Airtable : 10 records max par PATCH
+  for (let i = 0; i < pending.length; i += 10) {
+    const chunk = pending.slice(i, i + 10);
+    await airtableFetch(TABLES.IDEAS, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        records: chunk.map(r => ({ id: r.id, fields: { release_date: publishedAt } }))
+      })
+    });
+  }
+  return { count: pending.length };
 }

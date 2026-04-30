@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Trash2, Shield, RefreshCw, Camera, CheckCircle2, Circle, Clock, Pencil, Play, Check, Hourglass, Eye } from 'lucide-react'
+import { Loader2, Trash2, Shield, RefreshCw, Camera, CheckCircle2, Circle, Clock, Pencil, Play, Check, Hourglass, Eye, CalendarClock, Rocket, Save } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { fr } from 'date-fns/locale'
 import {
@@ -9,9 +9,12 @@ import {
   fetchAllUsers,
   deleteIdea,
   createSnapshot,
-  computeLastVotedByUser
+  computeLastVotedByUser,
+  fetchSettings,
+  updateSettings,
+  publishAllPendingIdeas
 } from '../lib/airtable.js'
-import { computeRankedIdeas, scoreFromVotes, startOfWeekMonday, startOfMonth, formatReleaseDate } from '../lib/scores.js'
+import { computeRankedIdeas, scoreFromVotes, startOfWeekMonday, startOfMonth, formatReleaseDate, DAY_NAMES } from '../lib/scores.js'
 import { AvatarBubble } from '../components/AvatarPicker.jsx'
 import IdeaEditModal from '../components/IdeaEditModal.jsx'
 import { getInitials } from '../lib/user.js'
@@ -25,8 +28,13 @@ export default function Admin() {
   const [snapshotting, setSnapshotting] = useState(false)
   const [snapshotMsg, setSnapshotMsg] = useState(null)
   const [submissionFilter, setSubmissionFilter] = useState('all') // 'all' | 'month' | 'week'
+  const [voteFilter, setVoteFilter] = useState('all') // 'all' | 'month' | 'week' — basé sur lastVotedByUser
   const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'active' | 'in_progress' | 'completed' | 'unreleased'
   const [editingIdea, setEditingIdea] = useState(null)
+  const [settings, setSettings] = useState({ release_day: 4, release_hour: 18, vote_cutoff_hour: 9 })
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [settingsMsg, setSettingsMsg] = useState(null)
+  const [publishing, setPublishing] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -55,6 +63,57 @@ export default function Admin() {
     load()
     return () => { cancelled = true }
   }, [refreshKey])
+
+  // Charge les settings (calendrier de publication) — séparé des données principales
+  useEffect(() => {
+    if (!isAirtableConfigured) return
+    fetchSettings()
+      .then(s => setSettings({
+        release_day: s.release_day,
+        release_hour: s.release_hour,
+        vote_cutoff_hour: s.vote_cutoff_hour
+      }))
+      .catch(err => console.warn('Settings indisponibles', err.message))
+  }, [refreshKey])
+
+  const handleSaveSettings = async () => {
+    setSavingSettings(true)
+    setSettingsMsg(null)
+    try {
+      const { stripped } = await updateSettings({
+        release_day: settings.release_day,
+        release_hour: settings.release_hour,
+        vote_cutoff_hour: settings.vote_cutoff_hour
+      })
+      if (stripped && stripped.length > 0) {
+        setSettingsMsg(`⚠️ Sauvegardé partiellement. Champ(s) absent(s) dans la table Settings : ${stripped.join(', ')} — ajoute-les en type Number pour qu'ils prennent effet.`)
+      } else {
+        setSettingsMsg('✓ Calendrier mis à jour')
+      }
+    } catch (err) {
+      console.error(err)
+      setSettingsMsg('Erreur : ' + (err.message || 'inconnu'))
+    } finally {
+      setSavingSettings(false)
+      setTimeout(() => setSettingsMsg(null), 8000)
+    }
+  }
+
+  const handlePublishAll = async () => {
+    if (!confirm('Publier immédiatement TOUTES les idées en attente (release_date dans le futur) ?\n\nUtile pour la phase de test.')) return
+    setPublishing(true)
+    try {
+      const { count } = await publishAllPendingIdeas()
+      setSettingsMsg(`✓ ${count} idée${count > 1 ? 's' : ''} publiée${count > 1 ? 's' : ''}`)
+      setRefreshKey(k => k + 1)
+    } catch (err) {
+      console.error(err)
+      setSettingsMsg('Erreur : ' + err.message)
+    } finally {
+      setPublishing(false)
+      setTimeout(() => setSettingsMsg(null), 6000)
+    }
+  }
 
   // Classement live (uniquement idées visibles) — sert au snapshot
   const ranked = useMemo(() => computeRankedIdeas(ideas, votes), [ideas, votes])
@@ -133,6 +192,22 @@ export default function Admin() {
 
   // Dernière activité de vote — calculée à partir du max(votes.updated_at) par user
   const lastVotedByUser = useMemo(() => computeLastVotedByUser(votes), [votes])
+
+  // Filtre temporel pour Section B : on ne garde que les users dont last_voted >= seuil.
+  // Si pas de filtre, on garde tous les users.
+  const voteThreshold = useMemo(() => {
+    if (voteFilter === 'week') return startOfWeekMonday()
+    if (voteFilter === 'month') return startOfMonth()
+    return null
+  }, [voteFilter])
+
+  const filteredVoteUsers = useMemo(() => {
+    if (!voteThreshold) return users
+    return users.filter(u => {
+      const lv = lastVotedByUser.get(u.id)
+      return lv && new Date(lv) >= voteThreshold
+    })
+  }, [users, voteThreshold, lastVotedByUser])
 
   // Section C — soumissions par user, filtrées
   const submissionThreshold = useMemo(() => {
@@ -253,7 +328,16 @@ export default function Admin() {
           </Section>
 
           {/* ──── Section B : Suivi des votes ──── */}
-          <Section title={`Suivi des votes (${users.length} utilisateur·rice·s)`}>
+          <Section
+            title={`Suivi des votes (${filteredVoteUsers.length}${voteFilter !== 'all' ? ` / ${users.length}` : ''})`}
+            actions={
+              <div className="flex gap-1 text-xs">
+                <FilterButton active={voteFilter === 'all'} onClick={() => setVoteFilter('all')}>Toujours</FilterButton>
+                <FilterButton active={voteFilter === 'month'} onClick={() => setVoteFilter('month')}>Ce mois</FilterButton>
+                <FilterButton active={voteFilter === 'week'} onClick={() => setVoteFilter('week')}>Cette semaine</FilterButton>
+              </div>
+            }
+          >
             <Table>
               <thead>
                 <tr>
@@ -264,10 +348,12 @@ export default function Admin() {
                 </tr>
               </thead>
               <tbody>
-                {users.length === 0 && (
-                  <tr><td colSpan={4} className="text-center text-orange-100/70 italic py-6">Aucun utilisateur.</td></tr>
+                {filteredVoteUsers.length === 0 && (
+                  <tr><td colSpan={4} className="text-center text-orange-100/70 italic py-6">
+                    {voteFilter === 'all' ? 'Aucun utilisateur.' : 'Aucun utilisateur n\'a voté sur cette période.'}
+                  </td></tr>
                 )}
-                {[...users]
+                {[...filteredVoteUsers]
                   .sort((a, b) => (votesByUser.get(b.id)?.length || 0) - (votesByUser.get(a.id)?.length || 0))
                   .map(u => {
                     const userVotes = votesByUser.get(u.id) || []
@@ -365,6 +451,82 @@ export default function Admin() {
                   })}
               </tbody>
             </Table>
+          </Section>
+
+          {/* ──── Section D : Calendrier de publication ──── */}
+          <Section
+            title="Calendrier de publication"
+            actions={settingsMsg && <span className="text-xs text-orange-100">{settingsMsg}</span>}
+          >
+            <div className="rounded-xl border border-white/15 bg-mk-dark/40 backdrop-blur p-4 space-y-3">
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="block">
+                  <span className="text-xs uppercase tracking-wider font-bold text-orange-100">Jour du cycle</span>
+                  <select
+                    value={settings.release_day}
+                    onChange={(e) => setSettings(s => ({ ...s, release_day: Number(e.target.value) }))}
+                    className="mt-1 rounded-lg border-2 border-white/30 bg-white/5 text-orange-50 px-3 py-2 outline-none focus:border-mk-gold"
+                  >
+                    {DAY_NAMES.map((name, idx) => (
+                      <option key={idx} value={idx} className="text-mk-dark">{name.charAt(0).toUpperCase() + name.slice(1)}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-xs uppercase tracking-wider font-bold text-orange-100">Fin des votes (h)</span>
+                  <input
+                    type="number"
+                    min="0" max="23"
+                    value={settings.vote_cutoff_hour}
+                    onChange={(e) => setSettings(s => ({ ...s, vote_cutoff_hour: Math.max(0, Math.min(23, Number(e.target.value))) }))}
+                    className="mt-1 w-24 rounded-lg border-2 border-white/30 bg-white/5 text-orange-50 px-3 py-2 outline-none focus:border-mk-gold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs uppercase tracking-wider font-bold text-orange-100">Publication (h)</span>
+                  <input
+                    type="number"
+                    min="0" max="23"
+                    value={settings.release_hour}
+                    onChange={(e) => setSettings(s => ({ ...s, release_hour: Math.max(0, Math.min(23, Number(e.target.value))) }))}
+                    className="mt-1 w-24 rounded-lg border-2 border-white/30 bg-white/5 text-orange-50 px-3 py-2 outline-none focus:border-mk-gold"
+                  />
+                </label>
+                <button
+                  onClick={handleSaveSettings}
+                  disabled={savingSettings}
+                  className="px-4 py-2 rounded-lg bg-mk-gold text-mk-dark font-bold uppercase tracking-wider text-sm flex items-center gap-2 disabled:opacity-60 border-b-2 border-yellow-700"
+                >
+                  {savingSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  Enregistrer
+                </button>
+                <button
+                  onClick={handleSnapshot}
+                  disabled={snapshotting || ranked.length === 0}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold uppercase tracking-wider text-sm flex items-center gap-2 disabled:opacity-60 border-b-2 border-blue-800"
+                  title="Fige le classement actuel comme nouvelle référence pour les flèches"
+                >
+                  {snapshotting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                  Snapshot maintenant
+                </button>
+                <button
+                  onClick={handlePublishAll}
+                  disabled={publishing}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold uppercase tracking-wider text-sm flex items-center gap-2 disabled:opacity-60 border-b-2 border-emerald-800"
+                  title="Force la publication immédiate de toutes les idées en attente — pratique pour tester"
+                >
+                  {publishing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+                  Publier maintenant
+                </button>
+              </div>
+              <p className="text-xs text-orange-100/80 flex items-start gap-1.5">
+                <CalendarClock className="w-3.5 h-3.5 mt-0.5 shrink-0 text-mk-gold" />
+                <span>
+                  Cycle hebdo : votes ouverts toute la semaine, fermés le <strong className="text-mk-gold">{DAY_NAMES[settings.release_day]} de {String(settings.vote_cutoff_hour).padStart(2, '0')}h à {String(settings.release_hour).padStart(2, '0')}h</strong>.
+                  À <strong className="text-mk-gold">{String(settings.release_hour).padStart(2, '0')}h</strong> les nouvelles idées sortent et un snapshot est pris automatiquement (les flèches se mettent à jour à ce moment-là).
+                </span>
+              </p>
+            </div>
           </Section>
         </div>
       )}

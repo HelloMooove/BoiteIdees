@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
-import { Loader2, X, Trophy, Clock, AlertCircle, Lightbulb, Hand, ChevronDown } from 'lucide-react'
-import { isAirtableConfigured, fetchIdeasWithAuthors, fetchUserVotes, upsertVote as apiUpsertVote, removeVote as apiRemoveVote } from '../lib/airtable.js'
-import { getNextDeadline, formatDeadline, timeUntil, pointsForRank } from '../lib/scores.js'
+import { Loader2, X, Trophy, Clock, AlertCircle, Lightbulb, Hand, ChevronDown, Lock } from 'lucide-react'
+import { isAirtableConfigured, fetchIdeasWithAuthors, fetchUserVotes, fetchSettings, upsertVote as apiUpsertVote, removeVote as apiRemoveVote } from '../lib/airtable.js'
+import { formatDeadline, timeUntil, pointsForRank, isVotingOpen, getNextReleaseFromSettings, getNextVoteCutoff } from '../lib/scores.js'
 import { AvatarBubble } from '../components/AvatarPicker.jsx'
 import IdeaTooltip from '../components/IdeaTooltip.jsx'
 
@@ -17,14 +17,27 @@ export default function Vote({ user, onNeedAuth }) {
   const [confirm, setConfirm] = useState(null) // { rank, newIdeaId, oldIdeaId }
   const [savingMsg, setSavingMsg] = useState(null)
   const [expandedIdeaId, setExpandedIdeaId] = useState(null)
+  const [settings, setSettings] = useState(null)
 
-  const deadline = useMemo(() => getNextDeadline(), [])
+  useEffect(() => {
+    if (!isAirtableConfigured) return
+    fetchSettings().then(setSettings).catch(err => console.warn('Settings indisponibles', err))
+  }, [])
+
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 60_000)
     return () => clearInterval(id)
   }, [])
-  const remaining = timeUntil(deadline, now)
+  // Deadline = prochaine fermeture des votes selon les settings admin (par défaut jeudi 9h)
+  const deadline = useMemo(
+    () => settings ? getNextVoteCutoff(settings, now) : null,
+    [settings, now]
+  )
+  const remaining = deadline ? timeUntil(deadline, now) : { expired: false, hours: 0, days: 0, urgent: false }
+
+  const votingOpen = useMemo(() => isVotingOpen(now, settings), [now, settings])
+  const reopensAt = useMemo(() => settings ? getNextReleaseFromSettings(settings, now) : null, [settings, now])
 
   useEffect(() => {
     if (!user) return
@@ -71,6 +84,11 @@ export default function Vote({ user, onNeedAuth }) {
   }, [user])
 
   const removeSlot = useCallback(async (rank) => {
+    if (!votingOpen) {
+      setSavingMsg('🔒 Votes fermés')
+      setTimeout(() => setSavingMsg(null), 2000)
+      return
+    }
     setSlots(prev => ({ ...prev, [rank]: null }))
     if (!isAirtableConfigured) return
     setSavingMsg('Mise à jour…')
@@ -82,7 +100,7 @@ export default function Vote({ user, onNeedAuth }) {
       console.error(err)
       setSavingMsg('Erreur')
     }
-  }, [user])
+  }, [user, votingOpen])
 
   const placeIdea = useCallback(async (rank, ideaId) => {
     let next = { ...slots }
@@ -97,6 +115,11 @@ export default function Vote({ user, onNeedAuth }) {
 
   const tryPlace = (rank, ideaId) => {
     if (!ideaId) return
+    if (!votingOpen) {
+      setSavingMsg('🔒 Votes fermés')
+      setTimeout(() => setSavingMsg(null), 2000)
+      return
+    }
     if (slots[rank] && slots[rank] !== ideaId) {
       setConfirm({ rank, newIdeaId: ideaId, oldIdeaId: slots[rank] })
     } else {
@@ -141,8 +164,21 @@ export default function Vote({ user, onNeedAuth }) {
             Place tes 3 idées favorites sur le podium. Tu peux les modifier à tout moment.
           </p>
         </div>
-        <DeadlineChip deadline={deadline} remaining={remaining} />
+        {deadline && <DeadlineChip deadline={deadline} remaining={remaining} />}
       </div>
+
+      {!votingOpen && (
+        <div className="mb-5 rounded-xl border-2 border-red-400/60 bg-red-500/20 backdrop-blur p-4 flex items-start gap-3">
+          <Lock className="w-5 h-5 text-red-200 mt-0.5 shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="font-arcade uppercase text-sm text-red-100">Votes fermés</div>
+            <p className="text-sm text-red-100/90">
+              Les nouvelles idées sont en cours de préparation.
+              {reopensAt && <> Réouverture le <strong>{formatDeadline(reopensAt)}</strong>.</>}
+            </p>
+          </div>
+        </div>
+      )}
 
       <div className="grid lg:grid-cols-2 gap-5">
         {/* Podium */}

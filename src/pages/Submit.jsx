@@ -1,10 +1,10 @@
 import { useState, useEffect, useMemo } from 'react'
 import { CheckCircle2, Loader2, Send, Lightbulb, CalendarClock } from 'lucide-react'
-import { isAirtableConfigured, submitIdea } from '../lib/airtable.js'
-import { getNextThursdayEvening, formatReleaseDate } from '../lib/scores.js'
+import { isAirtableConfigured, submitIdea, fetchSettings } from '../lib/airtable.js'
+import { getNextReleaseDate, formatReleaseDate } from '../lib/scores.js'
 
-const TIMES = ['Moins de 30min', '30min–1h', '1h–3h', 'Plus de 3h']
-const SCOPES = ['Moi seul·e', 'Mon équipe', 'Plusieurs équipes', 'Toute l\'entreprise']
+const TIMES = ['Moins de 30min/semaine', '30min–1h/semaine', '1h–3h/semaine', 'Plus de 3h/semaine', 'Besoin ponctuel']
+const SCOPES = ['Moi seul·e', 'Mon équipe', 'Plusieurs équipes', 'Toute l\'entreprise', 'Je ne sais pas']
 
 const LIMITS = { task: 80, problem: 200, solution: 200 }
 
@@ -22,7 +22,17 @@ export default function Submit({ user, onNeedAuth }) {
   const [success, setSuccess] = useState(false)
   const [error, setError] = useState(null)
 
-  const releaseDate = useMemo(() => getNextThursdayEvening(), [])
+  const [settings, setSettings] = useState({ release_day: 4, release_hour: 18 })
+
+  useEffect(() => {
+    if (!isAirtableConfigured) return
+    fetchSettings().then(setSettings).catch(err => console.warn('Settings indisponibles', err))
+  }, [])
+
+  const releaseDate = useMemo(
+    () => getNextReleaseDate(settings.release_day, settings.release_hour),
+    [settings.release_day, settings.release_hour]
+  )
 
   if (!user) {
     return (
@@ -129,7 +139,7 @@ export default function Submit({ user, onNeedAuth }) {
           textarea
         />
         <Field
-          label="Ce que l'IA ferait"
+          label="Quelle solution envisages-tu ? (IA, outil, automatisation…)"
           value={solution}
           onChange={setSolution}
           placeholder="Ex : Générer un compte-rendu structuré à partir de la transcription"

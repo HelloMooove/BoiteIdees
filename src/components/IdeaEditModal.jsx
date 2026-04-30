@@ -1,13 +1,14 @@
 import { useState, useEffect } from 'react'
 import { X, Loader2, Save } from 'lucide-react'
-import { updateIdea } from '../lib/airtable.js'
+import { updateIdea, fetchSettings } from '../lib/airtable.js'
+import { getNextReleaseDate } from '../lib/scores.js'
 
-const TIMES = ['Moins de 30min', '30min–1h', '1h–3h', 'Plus de 3h']
-const SCOPES = ['Moi seul·e', 'Mon équipe', 'Plusieurs équipes', 'Toute l\'entreprise']
+const TIMES = ['Moins de 30min/semaine', '30min–1h/semaine', '1h–3h/semaine', 'Plus de 3h/semaine', 'Besoin ponctuel']
+const SCOPES = ['Moi seul·e', 'Mon équipe', 'Plusieurs équipes', 'Toute l\'entreprise', 'Je ne sais pas']
 const STATUSES = [
-  { value: 'active',      label: 'Active (dans le classement)' },
+  { value: 'active', label: 'Active (dans le classement)' },
   { value: 'in_progress', label: 'En cours (sortie du classement)' },
-  { value: 'completed',   label: 'Terminée' }
+  { value: 'completed', label: 'Terminée' }
 ]
 
 // Convertit une ISO string en valeur acceptable par <input type="datetime-local">
@@ -32,7 +33,27 @@ export default function IdeaEditModal({ idea, onClose, onSaved }) {
   const [timeSaved, setTimeSaved] = useState(idea.time_saved || TIMES[1])
   const [scope, setScope] = useState(idea.scope || SCOPES[1])
   const [status, setStatus] = useState(idea.status || 'active')
+  // Si l'idée n'a pas de date de publication, on la pré-remplira (effet ci-dessous)
+  // selon le calendrier configuré dans la table Settings.
   const [releaseDate, setReleaseDate] = useState(isoToLocalInput(idea.release_date))
+
+  useEffect(() => {
+    if (releaseDate || !idea.release_date) {
+      // Pas de date sur l'idée → on charge les settings et on pré-remplit
+      if (!idea.release_date && !releaseDate) {
+        fetchSettings()
+          .then(s => {
+            const next = getNextReleaseDate(s.release_day, s.release_hour)
+            setReleaseDate(isoToLocalInput(next.toISOString()))
+          })
+          .catch(() => {
+            const next = getNextReleaseDate()
+            setReleaseDate(isoToLocalInput(next.toISOString()))
+          })
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
 
@@ -61,7 +82,15 @@ export default function IdeaEditModal({ idea, onClose, onSaved }) {
       }
       const iso = localInputToIso(releaseDate)
       if (iso) fields.release_date = iso
-      await updateIdea(idea.id, fields)
+      const result = await updateIdea(idea.id, fields)
+      if (result?._strippedFields?.length) {
+        setError(
+          `Sauvegardé partiellement. Airtable a refusé : ${result._strippedFields.join(', ')}. ` +
+          `Vérifie que ces champs existent bien dans la table Ideas (status = Single Select avec options ` +
+          `"active", "in_progress", "completed" ; release_date = Date avec heure activée).`
+        )
+        return
+      }
       onSaved()
     } catch (err) {
       console.error(err)
@@ -93,7 +122,7 @@ export default function IdeaEditModal({ idea, onClose, onSaved }) {
         <form onSubmit={handleSave} className="space-y-3">
           <Field label="Tâche" value={task} onChange={setTask} max={80} />
           <Field label="Problème" value={problem} onChange={setProblem} max={200} textarea />
-          <Field label="L'IA ferait" value={solution} onChange={setSolution} max={200} textarea />
+          <Field label="Quelle solution envisages-tu ? (IA, outil, automatisation…)" value={solution} onChange={setSolution} max={200} textarea />
 
           <div className="grid sm:grid-cols-2 gap-3">
             <Select label="Temps gagné" value={timeSaved} onChange={setTimeSaved} options={TIMES} />

@@ -41,13 +41,16 @@ export default function NavBar({ user, onLogout, onRequireAuth }) {
           {user?.is_admin && (
             <Link
               to="/admin"
-              className={`hidden sm:flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-bold uppercase tracking-wider transition border-b-2 ${
+              aria-label="Admin"
+              title="Admin"
+              className={`flex items-center gap-1 px-3 py-2 rounded-lg text-sm font-bold uppercase tracking-wider transition border-b-2 ${
                 isActive('/admin')
                   ? 'bg-mk-gold text-mk-dark border-mk-dark/40'
                   : 'bg-white/10 text-mk-gold border-transparent hover:bg-white/20'
               }`}
             >
-              <Shield className="w-4 h-4" /> Admin
+              <Shield className="w-4 h-4" />
+              <span className="hidden sm:inline">Admin</span>
             </Link>
           )}
 

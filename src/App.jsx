@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useState, useEffect, useCallback } from 'react'
 import NavBar from './components/NavBar.jsx'
 import LoginModal from './components/LoginModal.jsx'
@@ -9,6 +9,8 @@ import Admin from './pages/Admin.jsx'
 import { getStoredUser, storeUser, clearUser } from './lib/user.js'
 
 export default function App() {
+  const location = useLocation()
+  const isHome = location.pathname === '/'
   const [user, setUser] = useState(() => getStoredUser())
   const [loginOpen, setLoginOpen] = useState(false)
   const [loginIntent, setLoginIntent] = useState(null) // { redirectTo: '/vote' }
@@ -50,7 +52,7 @@ export default function App() {
         onLogout={handleLogout}
         onRequireAuth={requireAuth}
       />
-      <main className="flex-1">
+      <main className={`flex-1 ${isHome ? 'pb-16' : ''}`}>
         <Routes>
           <Route path="/" element={<Leaderboard user={user} />} />
           <Route path="/vote" element={
@@ -70,6 +72,13 @@ export default function App() {
         onClose={() => { setLoginOpen(false); setLoginIntent(null) }}
         onLogin={handleLogin}
       />
+      {/* Petite route Mario Kart — uniquement sur la home */}
+      {isHome && (
+        <div className="mk-road" aria-hidden="true">
+          <div className="mk-kart mk-kart--slow">🚗</div>
+          <div className="mk-kart">🏎️</div>
+        </div>
+      )}
     </div>
   )
 }
