@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import { Loader2, X, Trophy, Clock, AlertCircle, Lightbulb, Hand, ChevronDown, Lock } from 'lucide-react'
 import { isAirtableConfigured, fetchIdeasWithAuthors, fetchUserVotes, fetchSettings, upsertVote as apiUpsertVote, removeVote as apiRemoveVote } from '../lib/airtable.js'
-import { formatDeadline, timeUntil, pointsForRank, isVotingOpen, getNextReleaseFromSettings, getNextVoteCutoff } from '../lib/scores.js'
+import { formatDeadline, timeUntil, pointsForRank, isVotingOpen, getNextReleaseFromSettings, getNextVoteCutoff, isIdeaVisible } from '../lib/scores.js'
 import { AvatarBubble } from '../components/AvatarPicker.jsx'
 import IdeaTooltip from '../components/IdeaTooltip.jsx'
 
@@ -50,10 +50,14 @@ export default function Vote({ user, onNeedAuth }) {
         return
       }
       try {
-        const [ideasData, votesData] = await Promise.all([
+        const [allIdeas, votesData] = await Promise.all([
           fetchIdeasWithAuthors(),
           fetchUserVotes(user.id)
         ])
+        // Mêmes critères que sur le leaderboard : seules les idées
+        // actives ET déjà publiées sont votables.
+        const now = new Date()
+        const ideasData = allIdeas.filter(i => isIdeaVisible(i, now))
         const next = { 1: null, 2: null, 3: null }
         votesData.forEach(v => { next[v.rank] = v.idea_id })
         if (!cancelled) {
