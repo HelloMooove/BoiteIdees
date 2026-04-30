@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import { CheckCircle2, Loader2, Send, Lightbulb, CalendarClock } from 'lucide-react'
 import { isAirtableConfigured, submitIdea, fetchSettings } from '../lib/airtable.js'
 import { getNextReleaseDate, formatReleaseDate } from '../lib/scores.js'
@@ -94,12 +95,12 @@ export default function Submit({ user, onNeedAuth }) {
             >
               Soumettre une autre
             </button>
-            <a
-              href="/"
+            <Link
+              to="/"
               className="px-4 py-2 bg-white text-mk-dark rounded-lg font-bold uppercase tracking-wider hover:brightness-95"
             >
               Voir le classement
-            </a>
+            </Link>
           </div>
         </div>
       </div>

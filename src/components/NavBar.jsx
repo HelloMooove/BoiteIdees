@@ -1,10 +1,11 @@
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { LogOut, Shield, PlusCircle, Vote as VoteIcon, Trophy } from 'lucide-react'
 import { AvatarBubble } from './AvatarPicker.jsx'
 import { getInitials } from '../lib/user.js'
 
 export default function NavBar({ user, onLogout, onRequireAuth }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const isActive = (path) => location.pathname === path
 
   return (
@@ -29,13 +30,13 @@ export default function NavBar({ user, onLogout, onRequireAuth }) {
             label="Soumettre"
             icon={<PlusCircle className="w-4 h-4" />}
             active={isActive('/submit')}
-            onClick={() => user ? window.location.assign('/submit') : onRequireAuth('/submit')}
+            onClick={() => user ? navigate('/submit') : onRequireAuth('/submit')}
           />
           <NavButton
             label="Voter"
             icon={<VoteIcon className="w-4 h-4" />}
             active={isActive('/vote')}
-            onClick={() => user ? window.location.assign('/vote') : onRequireAuth('/vote')}
+            onClick={() => user ? navigate('/vote') : onRequireAuth('/vote')}
             primary
           />
           {user?.is_admin && (

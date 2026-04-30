@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useState, useEffect, useCallback } from 'react'
 import NavBar from './components/NavBar.jsx'
 import LoginModal from './components/LoginModal.jsx'
@@ -10,6 +10,7 @@ import { getStoredUser, storeUser, clearUser } from './lib/user.js'
 
 export default function App() {
   const location = useLocation()
+  const navigate = useNavigate()
   const isHome = location.pathname === '/'
   const [user, setUser] = useState(() => getStoredUser())
   const [loginOpen, setLoginOpen] = useState(false)
@@ -26,10 +27,10 @@ export default function App() {
     setUser(u)
     setLoginOpen(false)
     if (loginIntent?.redirectTo) {
-      window.location.assign(loginIntent.redirectTo)
+      navigate(loginIntent.redirectTo)
     }
     setLoginIntent(null)
-  }, [loginIntent])
+  }, [loginIntent, navigate])
 
   const handleLogout = useCallback(() => {
     clearUser()
@@ -38,12 +39,12 @@ export default function App() {
 
   const requireAuth = useCallback((redirectTo) => {
     if (user) {
-      window.location.assign(redirectTo)
+      navigate(redirectTo)
     } else {
       setLoginIntent({ redirectTo })
       setLoginOpen(true)
     }
-  }, [user])
+  }, [user, navigate])
 
   return (
     <div className="min-h-screen flex flex-col">
